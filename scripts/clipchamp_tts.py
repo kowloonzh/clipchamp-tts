@@ -248,6 +248,9 @@ def main():
         raise RuntimeError('Clipchamp did not retain the full input text; no audio was exported.')
     click('[data-testid="voice-save-button"]')
     wait_for('document.querySelector("[data-testid=voice-save-button]")?.getAttribute("aria-disabled") === "true"', 'speech generation', 180)
+    # The save button disables at once, while the timeline still holds a silent 5 s placeholder;
+    # export only after the saving spinner is gone and the generated waveform is on the timeline.
+    wait_for('!document.querySelector("[data-testid=saving-spinner]") && !!document.querySelector("[data-testid=soundwave-track]")', 'generated speech on the timeline', 180)
     click('[data-testid="button-export"]')
     wait_for('!!document.querySelector("[data-testid=filename-ext-input]")', 'export dialog')
     ext = read('document.querySelector("[data-testid=filename-ext-input]")?.parentElement?.innerText')
