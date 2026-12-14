@@ -1,53 +1,55 @@
 # clipchamp-tts
 
-给 Codex、Claude 等 Agent 使用的 Clipchamp 文字转语音 Skill。通过 OpenCLI 控制已登录的 Chrome，选择语言和声音、输入文本，并将纯音频导出为 `.m4a`。
+给 Codex、Claude 等 Agent 使用的跨平台 Clipchamp 文字转语音 Skill。直接通过 Python **Playwright** 驱动独立持久化 **Chrome Profile**，选择语言和声音、输入文本，并将纯音频导出为 `.m4a`。
+
+- **零 opencli / 零浏览器扩展依赖**：不需要安装 OpenCLI 或 Browser Bridge 扩展。
+- **独立持久化 Profile + 跨进程文件锁**：使用独立 Chrome 用户数据目录（不与日常 Chrome 冲突），通过内核文件锁（`flock` / `msvcrt.locking`）防止并发写坏 profile。
+- **有头后台运行、随时可聚焦**：始终以有头 Chrome 运行（不使用 headless），默认 `--window-mode background`（macOS 自动切回原前台应用让 Chrome 留在第二层；Linux XWayland 置底/最小化归还焦点），不打断当前工作，随时可从 Dock / `Alt+Tab` / `Cmd+Tab` 聚焦到第一层查看操作。
+- **原生下载捕获**：使用 Playwright `expect_download` 直接接管 `.m4a` 导出文件并用 `ffprobe` 校验音轨和正时长。
 
 它使用 Clipchamp 在线服务，不提供离线模型或 Azure Speech API。首次查询没有缓存的语言、刷新声音列表、查询声音设置或生成音频时，会在 Clipchamp 创建一个新项目，不会自动删除。
 
 ## 环境要求
 
-- Python 3、[FFmpeg](https://ffmpeg.org/)（需要 `ffprobe`）
-- [OpenCLI](https://github.com/jackwener/opencli) 和已连接的 Browser Bridge Chrome 扩展
-- Chrome 中已登录的 Clipchamp 账号
+- Python 3.10+、[Playwright](https://playwright.dev/python/)（`pip install playwright`）
+- 本机 Google Chrome（推荐，Playwright 通过 `channel="chrome"` 直接驱动）或 `playwright install chromium`
+- [FFmpeg](https://ffmpeg.org/)（`generate` 需要 `ffprobe`）
 
-按照 OpenCLI 的说明安装并连接浏览器，然后运行 `opencli doctor` 检查连接。首次登录、验证码或二次验证由用户本人完成。网页界面与可用声音可能变化。
-
-## 安装 Skill
-
-将仓库克隆到 Agent 的 Skill 目录。例如：
+## 安装与首次登录
 
 ```bash
-# Codex
-mkdir -p ~/.codex/skills
-git clone https://github.com/kowloonzh/clipchamp-tts.git ~/.codex/skills/clipchamp-tts
+# 1) 安装 Python 依赖
+pip install playwright
+
+# 2) 克隆并软链到全局 skills 目录
+git clone git@github.com:kowloonzh/clipchamp-tts.git ~/workspace/openskills/clipchamp-tts
+ln -s ~/workspace/openskills/clipchamp-tts ~/.agents/skills/clipchamp-tts
+
+# 3) 环境检查
+python3 ~/.agents/skills/clipchamp-tts/scripts/clipchamp_tts.py doctor
+
+# 4) 首次登录并保存持久化 profile（默认 ~/.local/share/clipchamp-tts/profile_default）
+python3 ~/.agents/skills/clipchamp-tts/scripts/clipchamp_tts.py login
 ```
 
-Claude Code 用户可以克隆到 `~/.claude/skills/clipchamp-tts`；其他 Agent 请使用其对应的 Skill 目录。已有目录时请先检查，避免覆盖。安装后如未发现该 Skill，重启 Agent 会话。
-
-## 让 Agent 使用
-
-在对话中提供声音和原文，例如：
-
-> 使用 clipchamp-tts，选择 Yunxi Dragon HD Flash Latest，朗读：飞得最远的，一分没有。
-
-Agent 会按 [SKILL.md](SKILL.md) 的说明调用 CLI。默认语言是 **中文（普通话，简体）**，声音需要指定 Clipchamp 中的完整名称或选项 ID。
+登录过程中的验证码或二次验证由用户本人完成；若遇到受控浏览器登录被拒，脚本会自动回退为裸系统 Chrome（也可直接传 `--bare`），登录完成后关闭窗口即可保存登录态。之后可用 `doctor --check-session` 验证在线登录态。
 
 ## 直接使用 CLI
 
-以下命令在仓库目录下运行。查询默认语言的声音缓存：
+查询默认语言的声音缓存（离线读取，不需要浏览器或 `ffprobe`）：
 
 ```bash
 python3 scripts/clipchamp_tts.py voices
 ```
 
-仓库附带一份中文普通话声音快照，`voices` 优先读取对应语言的本地缓存，再回退到该快照。其他语言首次查询会访问 Clipchamp 并保存结果。输出中的 `source` 和 `captured_at` 表示来源与采集时间；快照和缓存可能不完整或过时，不保证当前账号仍可使用。需要更新时运行：
+仓库附带一份中文普通话声音快照，`voices` 优先读取对应语言的本地缓存，再回退到该快照。其他语言首次查询会访问 Clipchamp 并保存结果。需要在线更新时运行：
 
 ```bash
 python3 scripts/clipchamp_tts.py voices --refresh
 python3 scripts/clipchamp_tts.py voices --language '语言名称' --refresh
 ```
 
-缓存按语言保存在 `${XDG_CACHE_HOME:-~/.cache}/clipchamp-tts/voices/`，可以离线读取，不需要 `opencli` 或 `ffprobe`。刷新需要已登录的浏览器和 OpenCLI；不会因刷新失败覆盖旧缓存。切换微软账号后建议刷新，因为声音可用性可能不同。生成时仍会核对网页中实际选中的声音。
+缓存按语言保存在 `${XDG_CACHE_HOME:-~/.cache}/clipchamp-tts/voices/`。切换微软账号后建议刷新，因为声音可用性可能不同。生成时仍会核对网页中实际选中的声音。
 
 生成配音：
 
@@ -68,8 +70,6 @@ python3 scripts/clipchamp_tts.py generate \
   --output ./voiceover.m4a
 ```
 
-`--language` 接受 Clipchamp 界面显示的完整语言名称；`voices --language '语言名称'` 可以查询该语言下的声音。声音必须与网页返回的名称或选项 ID 精确匹配，不会自动替换。生成时可指定高级设置；未指定时沿用网页默认值。
-
 ### 情感、声调和速度
 
 先查询某个声音在当前 Clipchamp 界面中提供的选项（此命令需要浏览器并会新建项目）：
@@ -87,8 +87,34 @@ python3 scripts/clipchamp_tts.py generate \
   --text '你好，欢迎收听。' --output ./expressive.m4a
 ```
 
-情感选项因声音、界面语言和账号而异，使用 `settings` 的完整名称；不存在的选项会报错，不会静默替换。速度使用网页滑块支持的数值，当前界面范围为 0.5–2 倍，无法落在滑块刻度上的值会报错。输出 JSON 的 `settings` 记录实际设置的参数。
+### 窗口模式与环境变量
 
-成功时输出 JSON，包含输出路径、时长和实际选择的声线；不会覆盖已有文件。脚本会检查下载结果是否有音轨和正时长，但不等于检查朗读内容或人耳听审。文字超过网页限制时需按语义分段，并核对最终音频覆盖完整稿件。
+所有浏览器子命令均支持 `--window-mode`（始终有头运行，不用 headless）：
 
-如果运行失败，检查 stderr 中的错误及 session 名称；可执行 `opencli browser --session <session> state` 查看浏览器现场。登录失效或 Browser Bridge 未连接时，先恢复登录或运行 `opencli doctor`。不要提交账号凭据或下载的私人音频。
+- `background`（默认）：macOS 切回原前台应用让 Chrome 停在第二层；Linux XWayland 置底/最小化归还焦点，随时可聚焦到第一层。
+- `minimized`：启动后立即通过 CDP 最小化到任务栏 / Dock。
+- `foreground`：前台打开，方便现场排查页面变化。
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `CLIPCHAMP_TTS_HOME` | 默认数据目录（Linux 默认 `~/.local/share/clipchamp-tts`，macOS 默认 `~/Library/Application Support/clipchamp-tts`） |
+| `CLIPCHAMP_TTS_PROFILE` | 覆盖默认持久化 profile 路径 |
+| `CLIPCHAMP_TTS_WINDOW_MODE` | 有头窗口模式：`background`（默认）、`minimized`、`foreground` |
+| `CLIPCHAMP_TTS_WINDOW_POSITION` | 可选窗口位置 `X,Y` |
+| `CLIPCHAMP_TTS_PROXY` | 可选浏览器代理地址 |
+| `CLIPCHAMP_TTS_LEASE_WAIT_SECONDS` | profile 被其他任务占用时的最长排队等待秒数（默认 `0` 快速失败） |
+| `CHROME_BINARY` | 裸 Chrome 登录回退时手动指定 Chrome 可执行文件路径 |
+
+## 文件结构
+
+```
+SKILL.md                 Agent skill 定义
+README.md                使用与维护文档
+data/
+  voices-zh-CN.json      中文普通话声音快照
+scripts/
+  browser.py             Playwright 持久化 Chrome Profile 管理、跨进程锁与跨平台后台窗口控制
+  clipchamp_tts.py       Clipchamp CLI（login / doctor / voices / settings / generate）
+tests/
+  test_clipchamp_tts.py  单元测试
+```
